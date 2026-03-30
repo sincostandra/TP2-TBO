@@ -1,4 +1,6 @@
 import array
+import math
+
 
 class StandardPostings:
     """ 
@@ -237,11 +239,108 @@ class VBEPostings:
         """
         return VBEPostings.vb_decode(encoded_tf_list)
 
+
+class EliasGammaPostings:
+    """
+    Bit-level compression using Elias-Gamma coding.
+    Like VBE, postings are converted to gap-based before encoding.
+    We shift all values by +1 so that 0 can be represented (Elias-Gamma only handles >= 1).
+    """
+
+    @staticmethod
+    def _elias_gamma_encode_number(n):
+        if n == 0:
+            raise ValueError("Elias-Gamma cannot encode 0 directly")
+        N = math.floor(math.log2(n))
+        binary_repr = bin(n)[2:]  # strip '0b'
+        return '0' * N + binary_repr
+
+    @staticmethod
+    def _bits_to_bytes(bitstring):
+        # pad to multiple of 8
+        padding = (8 - len(bitstring) % 8) % 8
+        bitstring += '0' * padding
+        result = bytearray()
+        for i in range(0, len(bitstring), 8):
+            result.append(int(bitstring[i:i+8], 2))
+        return bytes(result), padding
+
+    @staticmethod
+    def _bytes_to_bits(data, padding):
+        bits = []
+        for byte in data:
+            bits.append(format(byte, '08b'))
+        bitstring = ''.join(bits)
+        if padding > 0:
+            bitstring = bitstring[:-padding]
+        return bitstring
+
+    @staticmethod
+    def _encode_list(numbers):
+        # shift +1 so we can handle 0
+        bitstring = ''
+        for n in numbers:
+            bitstring += EliasGammaPostings._elias_gamma_encode_number(n + 1)
+        encoded, padding = EliasGammaPostings._bits_to_bytes(bitstring)
+        # prepend 1 byte for padding info
+        return bytes([padding]) + encoded
+
+    @staticmethod
+    def _decode_list(data):
+        padding = data[0]
+        bitstring = EliasGammaPostings._bytes_to_bits(data[1:], padding)
+
+        numbers = []
+        i = 0
+        while i < len(bitstring):
+            # count leading zeros
+            num_zeros = 0
+            while i < len(bitstring) and bitstring[i] == '0':
+                num_zeros += 1
+                i += 1
+
+            if i >= len(bitstring):
+                break
+
+            # read num_zeros + 1 bits for the number
+            length = num_zeros + 1
+            if i + length > len(bitstring):
+                break
+            val = int(bitstring[i:i+length], 2)
+            numbers.append(val - 1)  # shift back -1
+            i += length
+
+        return numbers
+
+    @staticmethod
+    def encode(postings_list):
+        gap_list = [postings_list[0]]
+        for i in range(1, len(postings_list)):
+            gap_list.append(postings_list[i] - postings_list[i-1])
+        return EliasGammaPostings._encode_list(gap_list)
+
+    @staticmethod
+    def decode(encoded_postings_list):
+        gaps = EliasGammaPostings._decode_list(encoded_postings_list)
+        result = [gaps[0]]
+        for i in range(1, len(gaps)):
+            result.append(result[-1] + gaps[i])
+        return result
+
+    @staticmethod
+    def encode_tf(tf_list):
+        return EliasGammaPostings._encode_list(tf_list)
+
+    @staticmethod
+    def decode_tf(encoded_tf_list):
+        return EliasGammaPostings._decode_list(encoded_tf_list)
+
+
 if __name__ == '__main__':
     
     postings_list = [34, 67, 89, 454, 2345738]
     tf_list = [12, 10, 3, 4, 1]
-    for Postings in [StandardPostings, VBEPostings]:
+    for Postings in [StandardPostings, VBEPostings, EliasGammaPostings]:
         print(Postings.__name__)
         encoded_postings_list = Postings.encode(postings_list)
         encoded_tf_list = Postings.encode_tf(tf_list)

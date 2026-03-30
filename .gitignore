@@ -1,3 +1,6 @@
 venv/
 index/
 tmp/
+__pycache__/
+*.pyc
+Deskripsi TP2.txt
