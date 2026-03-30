@@ -21,18 +21,24 @@ A search engine built from scratch in Python using only standard libraries and N
 - **Trie Dictionary**: Terms are organized in a Trie data structure enabling prefix-based autocomplete and wildcard queries (e.g., `lipid*` matches all terms starting with "lipid").
 - **Pseudo-Relevance Feedback (Rocchio)**: Query expansion using top-K retrieved documents. First retrieves top documents with BM25, extracts highest-weighted terms from those documents, expands the original query, and re-retrieves. Improves recall and DCG scores.
 - **Interactive CLI**: A full-featured interactive search shell with configurable retrieval methods, wildcard search, PRF toggle, and document snippet display.
+- **Spell Correction**: Edit-distance-based spell correction on the Trie. When a query term is not found in the index vocabulary, the system finds the closest matching term using a fuzzy search with configurable maximum edit distance. Corrects typos like "rdioactive" → "radioact".
+- **Boolean Retrieval**: Supports AND, OR, and NOT operators for set-based document retrieval. Example: `radioactive AND iodoacetate` returns intersection of posting lists.
+- **Cosine-Normalized TF-IDF**: An alternative TF-IDF scoring that applies cosine normalization — divides each document's accumulated score by the L2-norm of its weight vector, preventing bias toward longer documents.
+- **Latent Semantic Indexing (LSI)**: Builds a term-document matrix weighted by TF-IDF, applies Singular Value Decomposition (SVD) to reduce dimensionality, then projects queries into the latent semantic space and ranks documents by cosine similarity. Captures latent topic structure beyond exact term matching. Caches the SVD decomposition for fast subsequent queries.
+- **Compression Benchmark**: A benchmark script (`benchmark.py`) comparing Standard, Variable Byte Encoding, and Elias-Gamma compression in terms of index size, indexing time, and read speed.
 
 ## Project Structure
 
 ```
 TP2/
-├── bsbi.py           # BSBI/SPIMI indexing, TF-IDF/BM25/WAND/PRF retrieval
+├── bsbi.py           # BSBI/SPIMI indexing, all retrieval methods
 ├── index.py          # Inverted index reader/writer
 ├── compression.py    # VBE and Elias-Gamma compression
 ├── evaluation.py     # RBP, DCG, NDCG, AP metrics
 ├── search.py         # Demo search queries
 ├── interactive.py    # Interactive CLI search shell
-├── trie.py           # Trie data structure for prefix/wildcard search
+├── trie.py           # Trie data structure for prefix/wildcard/spell correction
+├── benchmark.py      # Compression benchmark (Standard vs VBE vs Elias-Gamma)
 ├── util.py           # IdMap and merge utilities
 ├── queries.txt       # 30 evaluation queries
 ├── qrels.txt         # Query relevance judgments
@@ -46,6 +52,7 @@ TP2/
 - Python 3.10+
 - NLTK (`pip install nltk`)
 - tqdm (`pip install tqdm`)
+- numpy (`pip install numpy`) — for LSI/SVD
 
 After installing NLTK, download the required data:
 
@@ -74,7 +81,7 @@ Both methods produce identical indices. SPIMI demonstrates the single-pass in-me
 python search.py
 ```
 
-Displays top-10 results for sample queries using TF-IDF, BM25, WAND, and BM25+PRF. Also demonstrates wildcard search with prefix patterns like `lipid*`, `psycho*`, `radioact*`.
+Displays top-10 results for sample queries using TF-IDF, BM25, WAND, and BM25+PRF. Also demonstrates wildcard search, spell correction, boolean retrieval, cosine TF-IDF, and LSI.
 
 ### 3. Evaluate
 
@@ -82,7 +89,7 @@ Displays top-10 results for sample queries using TF-IDF, BM25, WAND, and BM25+PR
 python evaluation.py
 ```
 
-Evaluates all retrieval methods over 30 queries using RBP, DCG, NDCG, and AP.
+Evaluates all retrieval methods over 30 queries using RBP, DCG, NDCG, and AP. Includes TF-IDF, BM25, WAND, PRF, Cosine TF-IDF, and LSI.
 
 Example output:
 
@@ -104,6 +111,14 @@ PRF    RBP  score = 0.6671
 PRF    DCG  score = 6.1667
 PRF    NDCG score = 0.8223
 PRF    AP   score = 0.5715
+COS-TF RBP  score = 0.5610
+COS-TF DCG  score = 5.5392
+COS-TF NDCG score = 0.7742
+COS-TF AP   score = 0.4975
+LSI    RBP  score = 0.7736
+LSI    DCG  score = 6.8236
+LSI    NDCG score = 0.8874
+LSI    AP   score = 0.6991
 ```
 
 ### 4. Interactive Search
@@ -113,11 +128,13 @@ python interactive.py
 ```
 
 Interactive shell commands:
-- `:method [tfidf|bm25|wand]` — switch scoring method
+- `:method [tfidf|bm25|wand|cosine|lsi]` — switch scoring method
 - `:k <number>` — set number of results
 - `:snippets` — toggle document snippets
 - `:prf` — toggle pseudo-relevance feedback
 - `:wildcard <pattern*>` — wildcard/prefix search
+- `:spell <query>` — spell-corrected search
+- `:bool <query>` — boolean search (AND/OR/NOT)
 - `:status` — show current settings
 - `:quit` — exit
 
@@ -128,3 +145,17 @@ python compression.py
 ```
 
 Runs encoding/decoding tests for Standard, VBE, and Elias-Gamma postings.
+
+### 6. Compression Benchmark
+
+```bash
+python benchmark.py
+```
+
+Compares all three compression methods on index size, indexing time, and read speed:
+
+```
+Standard (no compression):  496,456 bytes index
+Variable Byte Encoding:     136,287 bytes index (73% smaller)
+Elias-Gamma Encoding:       123,793 bytes index (75% smaller)
+```

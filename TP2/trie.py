@@ -46,6 +46,38 @@ class Trie:
             return self.starts_with(pattern[:-1])
         return [(pattern, self.search(pattern))] if self.search(pattern) is not None else []
 
+    def _fuzzy_search(self, node, target, idx, max_dist, current_dist, results):
+        if current_dist > max_dist:
+            return
+        if idx == len(target):
+            if node.term_id is not None and current_dist <= max_dist:
+                results.append((node.word, node.term_id, current_dist))
+            for ch in node.children:
+                self._fuzzy_search(node.children[ch], target, idx, max_dist, current_dist + 1, results)
+            return
+
+        if node.term_id is not None and current_dist + (len(target) - idx) <= max_dist:
+            results.append((node.word, node.term_id, current_dist + (len(target) - idx)))
+
+        for ch in node.children:
+            if ch == target[idx]:
+                self._fuzzy_search(node.children[ch], target, idx + 1, max_dist, current_dist, results)
+            else:
+                self._fuzzy_search(node.children[ch], target, idx + 1, max_dist, current_dist + 1, results)
+                self._fuzzy_search(node.children[ch], target, idx, max_dist, current_dist + 1, results)
+        self._fuzzy_search(node, target, idx + 1, max_dist, current_dist + 1, results)
+
+    def spell_correct(self, word, max_dist=2):
+        results = []
+        self._fuzzy_search(self.root, word, 0, max_dist, 0, results)
+        seen = {}
+        for w, tid, dist in results:
+            if w not in seen or dist < seen[w][1]:
+                seen[w] = (tid, dist)
+        corrections = [(w, tid, dist) for w, (tid, dist) in seen.items()]
+        corrections.sort(key=lambda x: x[2])
+        return corrections
+
 
 if __name__ == "__main__":
     t = Trie()
@@ -67,5 +99,8 @@ if __name__ == "__main__":
 
     wild = t.wildcard("in*")
     assert len(wild) == 4
+
+    corrections = t.spell_correct("infrom", max_dist=2)
+    assert any(w == "inform" for w, _, _ in corrections)
 
     print("All Trie tests passed!")

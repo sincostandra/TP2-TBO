@@ -464,6 +464,220 @@ class BSBIIndex:
         expanded_query = " ".join(expanded_terms)
         return self.retrieve_bm25(expanded_query, k=k, k1=k1, b=b)
 
+    def retrieve_spell_corrected(self, query, k=10, max_dist=2, k1=1.2, b=0.75):
+        if len(self.term_id_map) == 0 or len(self.doc_id_map) == 0:
+            self.load()
+        if not hasattr(self, 'trie'):
+            self.build_trie()
+
+        corrected_terms = []
+        for word in re.findall(r'[a-z]+', query.lower()):
+            if word in stop_words:
+                continue
+            stemmed = stemmer.stem(word)
+            if self.trie.search(stemmed) is not None:
+                corrected_terms.append(stemmed)
+            else:
+                corrections = self.trie.spell_correct(stemmed, max_dist=max_dist)
+                if corrections:
+                    corrected_terms.append(corrections[0][0])
+
+        if not corrected_terms:
+            return []
+        corrected_query = " ".join(corrected_terms)
+        return self.retrieve_bm25(corrected_query, k=k, k1=k1, b=b)
+
+    def retrieve_boolean(self, query, k=1000):
+        if len(self.term_id_map) == 0 or len(self.doc_id_map) == 0:
+            self.load()
+
+        tokens = query.lower().split()
+        terms = []
+        operators = []
+        i = 0
+        while i < len(tokens):
+            token = tokens[i]
+            if token in ('and', 'or', 'not'):
+                operators.append(token)
+            else:
+                if token not in stop_words:
+                    terms.append(stemmer.stem(token))
+                else:
+                    terms.append(None)
+            i += 1
+
+        with InvertedIndexReader(self.index_name, self.postings_encoding, directory=self.output_dir) as merged_index:
+            all_docs = set(merged_index.doc_length.keys())
+            term_sets = []
+            for t in terms:
+                if t is None:
+                    term_sets.append(set())
+                    continue
+                term_id = self.term_id_map[t]
+                if term_id in merged_index.postings_dict:
+                    postings, _ = merged_index.get_postings_list(term_id)
+                    term_sets.append(set(postings))
+                else:
+                    term_sets.append(set())
+
+            if not term_sets:
+                return []
+
+            result = term_sets[0] if term_sets else set()
+            op_idx = 0
+            for j in range(1, len(term_sets)):
+                if op_idx < len(operators):
+                    op = operators[op_idx]
+                    op_idx += 1
+                else:
+                    op = 'and'
+
+                if op == 'and':
+                    result = result & term_sets[j]
+                elif op == 'or':
+                    result = result | term_sets[j]
+                elif op == 'not':
+                    result = result - term_sets[j]
+
+            docs = [(1.0, self.doc_id_map[doc_id]) for doc_id in sorted(result)]
+            return docs[:k]
+
+    def retrieve_tfidf_cosine(self, query, k=10):
+        if len(self.term_id_map) == 0 or len(self.doc_id_map) == 0:
+            self.load()
+
+        query_terms = []
+        for word in re.findall(r'[a-z]+', query.lower()):
+            if word not in stop_words:
+                query_terms.append(stemmer.stem(word))
+
+        terms = [self.term_id_map[t] for t in query_terms]
+        with InvertedIndexReader(self.index_name, self.postings_encoding, directory=self.output_dir) as merged_index:
+            N = len(merged_index.doc_length)
+            scores = {}
+            doc_norms = {}
+
+            for term in terms:
+                if term not in merged_index.postings_dict:
+                    continue
+                df = merged_index.postings_dict[term][1]
+                idf = math.log(N / df)
+                postings, tf_list = merged_index.get_postings_list(term)
+                for i in range(len(postings)):
+                    doc_id = postings[i]
+                    tf = tf_list[i]
+                    if tf > 0:
+                        w = (1 + math.log(tf)) * idf
+                        if doc_id not in scores:
+                            scores[doc_id] = 0
+                            doc_norms[doc_id] = 0
+                        scores[doc_id] += w * idf
+                        doc_norms[doc_id] += w * w
+
+            for doc_id in scores:
+                norm = math.sqrt(doc_norms[doc_id]) if doc_norms[doc_id] > 0 else 1
+                scores[doc_id] /= norm
+
+            docs = [(score, self.doc_id_map[doc_id]) for doc_id, score in scores.items()]
+            return sorted(docs, key=lambda x: x[0], reverse=True)[:k]
+
+    def retrieve_lsi(self, query, k=10, num_dims=100):
+        if len(self.term_id_map) == 0 or len(self.doc_id_map) == 0:
+            self.load()
+
+        import numpy as np
+
+        lsi_path = os.path.join(self.output_dir, f'lsi_{num_dims}.pkl')
+        if os.path.exists(lsi_path):
+            with open(lsi_path, 'rb') as f:
+                lsi_data = pickle.load(f)
+            doc_vecs = lsi_data['doc_vecs']
+            term_vecs = lsi_data['term_vecs']
+            doc_ids_list = lsi_data['doc_ids']
+            idf_vec = lsi_data['idf_vec']
+        else:
+            with InvertedIndexReader(self.index_name, self.postings_encoding, directory=self.output_dir) as merged_index:
+                N = len(merged_index.doc_length)
+                doc_ids_list = sorted(merged_index.doc_length.keys())
+                doc_id_to_col = {d: i for i, d in enumerate(doc_ids_list)}
+                num_terms = len(merged_index.postings_dict)
+                num_docs = len(doc_ids_list)
+
+                idf_vec = np.zeros(num_terms)
+                term_ids_sorted = sorted(merged_index.postings_dict.keys())
+                term_to_row = {t: i for i, t in enumerate(term_ids_sorted)}
+
+                rows = []
+                cols = []
+                vals = []
+                for term_id in term_ids_sorted:
+                    row = term_to_row[term_id]
+                    df = merged_index.postings_dict[term_id][1]
+                    idf_val = math.log(N / df) if df > 0 else 0
+                    idf_vec[row] = idf_val
+                    postings, tf_list = merged_index.get_postings_list(term_id)
+                    for i in range(len(postings)):
+                        if tf_list[i] > 0:
+                            rows.append(row)
+                            cols.append(doc_id_to_col[postings[i]])
+                            vals.append((1 + math.log(tf_list[i])) * idf_val)
+
+            td_matrix = np.zeros((num_terms, num_docs))
+            for r, c, v in zip(rows, cols, vals):
+                td_matrix[r, c] = v
+
+            actual_dims = min(num_dims, min(num_terms, num_docs) - 1)
+            U, S, Vt = np.linalg.svd(td_matrix, full_matrices=False)
+            U_k = U[:, :actual_dims]
+            S_k = np.diag(S[:actual_dims])
+            Vt_k = Vt[:actual_dims, :]
+
+            term_vecs = U_k @ S_k
+            doc_vecs = Vt_k.T
+
+            lsi_data = {
+                'doc_vecs': doc_vecs,
+                'term_vecs': term_vecs,
+                'doc_ids': doc_ids_list,
+                'idf_vec': idf_vec,
+                'term_to_row': term_to_row
+            }
+            with open(lsi_path, 'wb') as f:
+                pickle.dump(lsi_data, f)
+
+        if 'term_to_row' not in dir():
+            with open(lsi_path, 'rb') as f:
+                lsi_data = pickle.load(f)
+            term_to_row = lsi_data.get('term_to_row', {})
+
+        query_terms = []
+        for word in re.findall(r'[a-z]+', query.lower()):
+            if word not in stop_words:
+                query_terms.append(stemmer.stem(word))
+
+        query_vec = np.zeros(term_vecs.shape[0])
+        for t in query_terms:
+            term_id = self.term_id_map[t]
+            if term_id in term_to_row:
+                row = term_to_row[term_id]
+                query_vec[row] = idf_vec[row]
+
+        q_latent = query_vec @ term_vecs
+        q_norm = np.linalg.norm(q_latent)
+        if q_norm == 0:
+            return []
+
+        doc_norms = np.linalg.norm(doc_vecs, axis=1)
+        doc_norms[doc_norms == 0] = 1
+        cosines = doc_vecs @ q_latent / (doc_norms * q_norm)
+
+        top_indices = np.argsort(cosines)[::-1][:k]
+        results = []
+        for idx in top_indices:
+            if cosines[idx] > 0:
+                results.append((float(cosines[idx]), self.doc_id_map[doc_ids_list[idx]]))
+        return results
+
     def spimi_parse_block(self, block_dir_relative):
         block_path = os.path.join(self.data_dir, block_dir_relative)
         td_pairs = []

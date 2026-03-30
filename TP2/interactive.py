@@ -26,6 +26,10 @@ def do_search(query, method, k, show_snippets, use_prf):
             results = BSBI_instance.retrieve_bm25(query, k=k)
     elif method == "wand":
         results = BSBI_instance.retrieve_wand(query, k=k)
+    elif method == "cosine":
+        results = BSBI_instance.retrieve_tfidf_cosine(query, k=k)
+    elif method == "lsi":
+        results = BSBI_instance.retrieve_lsi(query, k=k)
     else:
         results = BSBI_instance.retrieve_bm25(query, k=k)
 
@@ -49,11 +53,13 @@ def main():
     print("=" * 60)
     print()
     print("Commands:")
-    print("  :method [tfidf|bm25|wand]  - switch scoring method")
+    print("  :method [tfidf|bm25|wand|cosine|lsi]  - switch scoring")
     print("  :k <number>                - set number of results")
     print("  :snippets                  - toggle document snippets")
     print("  :prf                       - toggle pseudo-relevance feedback")
     print("  :wildcard <pattern*>       - wildcard/prefix search")
+    print("  :spell <query>             - spell-corrected search")
+    print("  :bool <query>              - boolean search (AND/OR/NOT)")
     print("  :status                    - show current settings")
     print("  :quit                      - exit")
     print("  <anything else>            - search query")
@@ -74,11 +80,11 @@ def main():
             break
         elif user_input.startswith(":method"):
             parts = user_input.split()
-            if len(parts) == 2 and parts[1] in ("tfidf", "bm25", "wand"):
+            if len(parts) == 2 and parts[1] in ("tfidf", "bm25", "wand", "cosine", "lsi"):
                 method = parts[1]
                 print(f"  Switched to {method.upper()}")
             else:
-                print("  Usage: :method [tfidf|bm25|wand]")
+                print("  Usage: :method [tfidf|bm25|wand|cosine|lsi]")
         elif user_input.startswith(":k"):
             parts = user_input.split()
             if len(parts) == 2 and parts[1].isdigit():
@@ -92,6 +98,34 @@ def main():
         elif user_input == ":prf":
             use_prf = not use_prf
             print(f"  Pseudo-Relevance Feedback {'ON' if use_prf else 'OFF'}")
+        elif user_input.startswith(":spell"):
+            raw = user_input[len(":spell"):].strip()
+            if raw:
+                print(f"  Spell-corrected search: {raw}")
+                results = BSBI_instance.retrieve_spell_corrected(raw, k=k)
+                if not results:
+                    print("  No results found.")
+                else:
+                    for i, (score, doc) in enumerate(results, 1):
+                        print(f"  {i:2d}. {doc:30s} score={score:.3f}")
+                        if show_snippets:
+                            show_snippet(doc)
+            else:
+                print("  Usage: :spell <query>")
+        elif user_input.startswith(":bool"):
+            raw = user_input[len(":bool"):].strip()
+            if raw:
+                print(f"  Boolean search: {raw}")
+                results = BSBI_instance.retrieve_boolean(raw, k=k)
+                if not results:
+                    print("  No results found.")
+                else:
+                    for i, (score, doc) in enumerate(results, 1):
+                        print(f"  {i:2d}. {doc:30s} score={score:.3f}")
+                        if show_snippets:
+                            show_snippet(doc)
+            else:
+                print("  Usage: :bool <query with AND/OR/NOT>")
         elif user_input.startswith(":wildcard"):
             parts = user_input.split()
             if len(parts) == 2:

@@ -93,6 +93,8 @@ def eval(qrels, query_file="queries.txt", k=1000):
       'bm25':  {'rbp': [], 'dcg': [], 'ndcg': [], 'ap': []},
       'wand':  {'rbp': [], 'dcg': [], 'ndcg': [], 'ap': []},
       'prf':   {'rbp': [], 'dcg': [], 'ndcg': [], 'ap': []},
+      'cosine': {'rbp': [], 'dcg': [], 'ndcg': [], 'ap': []},
+      'lsi':   {'rbp': [], 'dcg': [], 'ndcg': [], 'ap': []},
     }
     for qline in file:
       parts = qline.strip().split()
@@ -102,7 +104,9 @@ def eval(qrels, query_file="queries.txt", k=1000):
       for method, retrieve_fn in [('tfidf', BSBI_instance.retrieve_tfidf),
                                    ('bm25', BSBI_instance.retrieve_bm25),
                                    ('wand', BSBI_instance.retrieve_wand),
-                                   ('prf', BSBI_instance.retrieve_bm25_prf)]:
+                                   ('prf', BSBI_instance.retrieve_bm25_prf),
+                                   ('cosine', BSBI_instance.retrieve_tfidf_cosine),
+                                   ('lsi', BSBI_instance.retrieve_lsi)]:
         ranking = []
         for (score, doc) in retrieve_fn(query, k=k):
             did = int(re.search(r'[/\\](\d+)\.txt', doc).group(1))
@@ -113,8 +117,9 @@ def eval(qrels, query_file="queries.txt", k=1000):
         metrics[method]['ap'].append(ap(ranking))
 
   print("Hasil evaluasi terhadap 30 queries")
-  for method in ['tfidf', 'bm25', 'wand', 'prf']:
-    label = {'tfidf': 'TF-IDF', 'bm25': 'BM25', 'wand': 'WAND', 'prf': 'PRF'}[method]
+  for method in ['tfidf', 'bm25', 'wand', 'prf', 'cosine', 'lsi']:
+    label = {'tfidf': 'TF-IDF', 'bm25': 'BM25', 'wand': 'WAND', 'prf': 'PRF',
+             'cosine': 'COS-TF', 'lsi': 'LSI'}[method]
     m = metrics[method]
     print(f"{label:6s} RBP  score = {sum(m['rbp'])  / len(m['rbp']):.4f}")
     print(f"{label:6s} DCG  score = {sum(m['dcg'])  / len(m['dcg']):.4f}")
