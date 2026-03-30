@@ -9,6 +9,7 @@ import math
 from index import InvertedIndexReader, InvertedIndexWriter
 from util import IdMap, sorted_merge_posts_and_tfs
 from compression import StandardPostings, VBEPostings
+from trie import Trie
 from tqdm import tqdm
 
 from nltk.stem import PorterStemmer
@@ -370,6 +371,152 @@ class BSBIIndex:
             docs = [(score, self.doc_id_map[doc_id]) for score, doc_id in top_k]
             return sorted(docs, key=lambda x: x[0], reverse=True)
 
+    def build_trie(self):
+        if len(self.term_id_map) == 0:
+            self.load()
+        trie = Trie()
+        for i in range(len(self.term_id_map)):
+            word = self.term_id_map[i]
+            trie.insert(word, i)
+        self.trie = trie
+        return trie
+
+    def retrieve_wildcard(self, pattern, k=10, k1=1.2, b=0.75):
+        if len(self.term_id_map) == 0 or len(self.doc_id_map) == 0:
+            self.load()
+        if not hasattr(self, 'trie'):
+            self.build_trie()
+
+        matches = self.trie.wildcard(pattern.lower())
+        if not matches:
+            return []
+
+        with InvertedIndexReader(self.index_name, self.postings_encoding, directory=self.output_dir) as merged_index:
+            doc_len = merged_index.doc_length
+            N = len(doc_len)
+            avgdl = sum(doc_len.values()) / N if N > 0 else 0
+
+            scores = {}
+            for word, term_id in matches:
+                if term_id not in merged_index.postings_dict:
+                    continue
+                df = merged_index.postings_dict[term_id][1]
+                idf = math.log((N - df + 0.5) / (df + 0.5))
+                postings, tf_list = merged_index.get_postings_list(term_id)
+                for i in range(len(postings)):
+                    doc_id = postings[i]
+                    tf = tf_list[i]
+                    dl = doc_len.get(doc_id, 0)
+                    num = tf * (k1 + 1)
+                    den = tf + k1 * (1 - b + b * dl / avgdl)
+                    if doc_id not in scores:
+                        scores[doc_id] = 0
+                    scores[doc_id] += idf * (num / den)
+
+            docs = [(score, self.doc_id_map[doc_id]) for doc_id, score in scores.items()]
+            return sorted(docs, key=lambda x: x[0], reverse=True)[:k]
+
+    def retrieve_bm25_prf(self, query, k=10, num_fb_docs=5, num_fb_terms=10, k1=1.2, b=0.75):
+        if len(self.term_id_map) == 0 or len(self.doc_id_map) == 0:
+            self.load()
+
+        first_pass = self.retrieve_bm25(query, k=num_fb_docs, k1=k1, b=b)
+        if not first_pass:
+            return []
+
+        doc_term_scores = {}
+        with InvertedIndexReader(self.index_name, self.postings_encoding, directory=self.output_dir) as merged_index:
+            N = len(merged_index.doc_length)
+            fb_doc_ids = set()
+            for _, doc_path in first_pass:
+                fb_doc_ids.add(self.doc_id_map[doc_path])
+
+            for term_id in merged_index.postings_dict:
+                df = merged_index.postings_dict[term_id][1]
+                idf = math.log((N - df + 0.5) / (df + 0.5))
+                if idf <= 0:
+                    continue
+                postings, tf_list = merged_index.get_postings_list(term_id)
+                for i in range(len(postings)):
+                    if postings[i] in fb_doc_ids:
+                        if term_id not in doc_term_scores:
+                            doc_term_scores[term_id] = 0
+                        doc_term_scores[term_id] += tf_list[i] * idf
+
+        query_terms = []
+        for word in re.findall(r'[a-z]+', query.lower()):
+            if word not in stop_words:
+                query_terms.append(stemmer.stem(word))
+
+        existing_term_ids = set(self.term_id_map[t] for t in query_terms)
+
+        top_expansion = sorted(doc_term_scores.items(), key=lambda x: x[1], reverse=True)
+        expanded_terms = list(query_terms)
+        added = 0
+        for term_id, score in top_expansion:
+            if term_id not in existing_term_ids:
+                expanded_terms.append(self.term_id_map[term_id])
+                existing_term_ids.add(term_id)
+                added += 1
+                if added >= num_fb_terms:
+                    break
+
+        expanded_query = " ".join(expanded_terms)
+        return self.retrieve_bm25(expanded_query, k=k, k1=k1, b=b)
+
+    def spimi_parse_block(self, block_dir_relative):
+        block_path = os.path.join(self.data_dir, block_dir_relative)
+        td_pairs = []
+        for filename in next(os.walk(block_path))[2]:
+            filepath = os.path.join(block_path, filename)
+            doc_id = self.doc_id_map[filepath]
+            with open(filepath, "r", encoding="utf8", errors="surrogateescape") as f:
+                text = f.read().lower()
+                tokens = re.findall(r'[a-z]+', text)
+                for token in tokens:
+                    if token not in stop_words:
+                        stemmed = stemmer.stem(token)
+                        td_pairs.append((stemmed, doc_id))
+        return td_pairs
+
+    def spimi_invert_write(self, td_pairs, index):
+        term_dict = {}
+        for term_str, doc_id in td_pairs:
+            if term_str not in term_dict:
+                term_dict[term_str] = {}
+            if doc_id not in term_dict[term_str]:
+                term_dict[term_str][doc_id] = 0
+            term_dict[term_str][doc_id] += 1
+
+        term_id_entries = []
+        for term_str in term_dict:
+            term_id = self.term_id_map[term_str]
+            sorted_doc_ids = sorted(term_dict[term_str].keys())
+            tf_list = [term_dict[term_str][d] for d in sorted_doc_ids]
+            term_id_entries.append((term_id, sorted_doc_ids, tf_list))
+
+        for term_id, sorted_doc_ids, tf_list in sorted(term_id_entries, key=lambda x: x[0]):
+            index.append(term_id, sorted_doc_ids, tf_list)
+
+    def index_spimi(self):
+        print("Indexing with SPIMI...")
+        for block_dir_relative in tqdm(sorted(next(os.walk(self.data_dir))[1])):
+            td_pairs = self.spimi_parse_block(block_dir_relative)
+            index_id = 'intermediate_index_' + block_dir_relative
+            self.intermediate_indices.append(index_id)
+            with InvertedIndexWriter(index_id, self.postings_encoding, directory=self.output_dir) as index:
+                self.spimi_invert_write(td_pairs, index)
+                td_pairs = None
+
+        self.save()
+
+        with InvertedIndexWriter(self.index_name, self.postings_encoding, directory=self.output_dir) as merged_index:
+            with contextlib.ExitStack() as stack:
+                indices = [stack.enter_context(InvertedIndexReader(index_id, self.postings_encoding, directory=self.output_dir))
+                               for index_id in self.intermediate_indices]
+                self.merge(indices, merged_index)
+        print("SPIMI indexing complete!")
+
     def index(self):
         """
         Base indexing code
@@ -400,7 +547,11 @@ class BSBIIndex:
 
 if __name__ == "__main__":
 
+    import sys
     BSBI_instance = BSBIIndex(data_dir = 'collection', \
                               postings_encoding = VBEPostings, \
                               output_dir = 'index')
-    BSBI_instance.index() # memulai indexing!
+    if len(sys.argv) > 1 and sys.argv[1] == '--spimi':
+        BSBI_instance.index_spimi()
+    else:
+        BSBI_instance.index()

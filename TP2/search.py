@@ -20,4 +20,18 @@ for query in queries:
     print("WAND Results:")
     for (score, doc) in BSBI_instance.retrieve_wand(query, k=10):
         print(f"  {doc:30} {score:>.3f}")
+    print("BM25+PRF Results:")
+    for (score, doc) in BSBI_instance.retrieve_bm25_prf(query, k=10):
+        print(f"  {doc:30} {score:>.3f}")
+    print()
+
+print("=" * 60)
+print("Wildcard Search Demo")
+print("=" * 60)
+wildcard_queries = ["lipid*", "psycho*", "radioact*"]
+for pattern in wildcard_queries:
+    print(f"Pattern: {pattern}")
+    results = BSBI_instance.retrieve_wildcard(pattern, k=5)
+    for (score, doc) in results:
+        print(f"  {doc:30} {score:>.3f}")
     print()
