@@ -273,6 +273,103 @@ class BSBIIndex:
             docs = [(score, self.doc_id_map[doc_id]) for doc_id, score in scores.items()]
             return sorted(docs, key=lambda x: x[0], reverse=True)[:k]
 
+    def retrieve_wand(self, query, k=10, k1=1.2, b=0.75):
+        if len(self.term_id_map) == 0 or len(self.doc_id_map) == 0:
+            self.load()
+
+        query_terms = []
+        for word in re.findall(r'[a-z]+', query.lower()):
+            if word not in stop_words:
+                query_terms.append(stemmer.stem(word))
+
+        terms = [self.term_id_map[t] for t in query_terms]
+        with InvertedIndexReader(self.index_name, self.postings_encoding, directory=self.output_dir) as merged_index:
+            doc_len = merged_index.doc_length
+            N = len(doc_len)
+            avgdl = sum(doc_len.values()) / N if N > 0 else 0
+
+            term_data = []
+            for term in terms:
+                if term not in merged_index.postings_dict:
+                    continue
+                df = merged_index.postings_dict[term][1]
+                idf = math.log((N - df + 0.5) / (df + 0.5))
+                postings, tf_list = merged_index.get_postings_list(term)
+
+                max_score = 0
+                for i in range(len(postings)):
+                    tf = tf_list[i]
+                    dl = doc_len.get(postings[i], 0)
+                    s = idf * (tf * (k1 + 1)) / (tf + k1 * (1 - b + b * dl / avgdl))
+                    if s > max_score:
+                        max_score = s
+
+                term_data.append({
+                    'idf': idf,
+                    'postings': postings,
+                    'tf_list': tf_list,
+                    'upper_bound': max_score,
+                    'cursor': 0,
+                })
+
+            if not term_data:
+                return []
+
+            threshold = 0
+            top_k = []
+
+            while True:
+                term_data = [td for td in term_data if td['cursor'] < len(td['postings'])]
+                if not term_data:
+                    break
+
+                term_data.sort(key=lambda td: td['postings'][td['cursor']])
+
+                cumsum = 0
+                pivot_idx = -1
+                for i in range(len(term_data)):
+                    cumsum += term_data[i]['upper_bound']
+                    if cumsum >= threshold:
+                        pivot_idx = i
+                        break
+
+                if pivot_idx == -1:
+                    break
+
+                pivot_doc = term_data[pivot_idx]['postings'][term_data[pivot_idx]['cursor']]
+
+                if term_data[0]['postings'][term_data[0]['cursor']] == pivot_doc:
+                    score = 0
+                    for td in term_data:
+                        c = td['cursor']
+                        if c < len(td['postings']) and td['postings'][c] == pivot_doc:
+                            tf = td['tf_list'][c]
+                            dl = doc_len.get(pivot_doc, 0)
+                            score += td['idf'] * (tf * (k1 + 1)) / (tf + k1 * (1 - b + b * dl / avgdl))
+                            td['cursor'] += 1
+
+                    if len(top_k) < k:
+                        heapq.heappush(top_k, (score, pivot_doc))
+                        if len(top_k) == k:
+                            threshold = top_k[0][0]
+                    elif score > threshold:
+                        heapq.heapreplace(top_k, (score, pivot_doc))
+                        threshold = top_k[0][0]
+                else:
+                    td = term_data[0]
+                    posts = td['postings']
+                    lo, hi = td['cursor'], len(posts)
+                    while lo < hi:
+                        mid = (lo + hi) // 2
+                        if posts[mid] < pivot_doc:
+                            lo = mid + 1
+                        else:
+                            hi = mid
+                    td['cursor'] = lo
+
+            docs = [(score, self.doc_id_map[doc_id]) for score, doc_id in top_k]
+            return sorted(docs, key=lambda x: x[0], reverse=True)
+
     def index(self):
         """
         Base indexing code

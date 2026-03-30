@@ -17,4 +17,7 @@ for query in queries:
     print("BM25 Results:")
     for (score, doc) in BSBI_instance.retrieve_bm25(query, k=10):
         print(f"  {doc:30} {score:>.3f}")
+    print("WAND Results:")
+    for (score, doc) in BSBI_instance.retrieve_wand(query, k=10):
+        print(f"  {doc:30} {score:>.3f}")
     print()
