@@ -238,6 +238,41 @@ class BSBIIndex:
             docs = [(score, self.doc_id_map[doc_id]) for (doc_id, score) in scores.items()]
             return sorted(docs, key = lambda x: x[0], reverse = True)[:k]
 
+    def retrieve_bm25(self, query, k=10, k1=1.2, b=0.75):
+        if len(self.term_id_map) == 0 or len(self.doc_id_map) == 0:
+            self.load()
+
+        query_terms = []
+        for word in re.findall(r'[a-z]+', query.lower()):
+            if word not in stop_words:
+                query_terms.append(stemmer.stem(word))
+
+        terms = [self.term_id_map[t] for t in query_terms]
+        with InvertedIndexReader(self.index_name, self.postings_encoding, directory=self.output_dir) as merged_index:
+            doc_len = merged_index.doc_length
+            N = len(doc_len)
+            avgdl = sum(doc_len.values()) / N if N > 0 else 0
+
+            scores = {}
+            for term in terms:
+                if term not in merged_index.postings_dict:
+                    continue
+                df = merged_index.postings_dict[term][1]
+                idf = math.log((N - df + 0.5) / (df + 0.5))
+                postings, tf_list = merged_index.get_postings_list(term)
+                for i in range(len(postings)):
+                    doc_id = postings[i]
+                    tf = tf_list[i]
+                    dl = doc_len.get(doc_id, 0)
+                    numerator = tf * (k1 + 1)
+                    denominator = tf + k1 * (1 - b + b * dl / avgdl)
+                    if doc_id not in scores:
+                        scores[doc_id] = 0
+                    scores[doc_id] += idf * (numerator / denominator)
+
+            docs = [(score, self.doc_id_map[doc_id]) for doc_id, score in scores.items()]
+            return sorted(docs, key=lambda x: x[0], reverse=True)[:k]
+
     def index(self):
         """
         Base indexing code
