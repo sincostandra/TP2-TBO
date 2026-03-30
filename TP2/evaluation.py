@@ -1,4 +1,5 @@
 import re
+import math
 from bsbi import BSBIIndex
 from compression import VBEPostings
 
@@ -28,6 +29,34 @@ def rbp(ranking, p = 0.8):
     score += ranking[pos] * (p ** (i - 1))
   return (1 - p) * score
 
+
+######## >>>>> DCG, NDCG, AP
+
+def dcg(ranking):
+  score = 0.
+  for i in range(len(ranking)):
+    score += ranking[i] / math.log2(i + 2)
+  return score
+
+def ndcg(ranking):
+  dcg_val = dcg(ranking)
+  ideal = sorted(ranking, reverse=True)
+  idcg_val = dcg(ideal)
+  if idcg_val == 0:
+    return 0.
+  return dcg_val / idcg_val
+
+def ap(ranking):
+  relevant = sum(ranking)
+  if relevant == 0:
+    return 0.
+  score = 0.
+  hits = 0
+  for i in range(len(ranking)):
+    if ranking[i] == 1:
+      hits += 1
+      score += hits / (i + 1)
+  return score / relevant
 
 ######## >>>>> memuat qrels
 
@@ -59,28 +88,34 @@ def eval(qrels, query_file="queries.txt", k=1000):
                             output_dir='index')
 
   with open(query_file) as file:
-    rbp_scores_tfidf = []
-    rbp_scores_bm25 = []
+    metrics = {
+      'tfidf': {'rbp': [], 'dcg': [], 'ndcg': [], 'ap': []},
+      'bm25':  {'rbp': [], 'dcg': [], 'ndcg': [], 'ap': []},
+    }
     for qline in file:
       parts = qline.strip().split()
       qid = parts[0]
       query = " ".join(parts[1:])
 
-      ranking_tfidf = []
-      for (score, doc) in BSBI_instance.retrieve_tfidf(query, k=k):
-          did = int(re.search(r'[/\\](\d+)\.txt', doc).group(1))
-          ranking_tfidf.append(qrels[qid][did])
-      rbp_scores_tfidf.append(rbp(ranking_tfidf))
-
-      ranking_bm25 = []
-      for (score, doc) in BSBI_instance.retrieve_bm25(query, k=k):
-          did = int(re.search(r'[/\\](\d+)\.txt', doc).group(1))
-          ranking_bm25.append(qrels[qid][did])
-      rbp_scores_bm25.append(rbp(ranking_bm25))
+      for method, retrieve_fn in [('tfidf', BSBI_instance.retrieve_tfidf),
+                                   ('bm25', BSBI_instance.retrieve_bm25)]:
+        ranking = []
+        for (score, doc) in retrieve_fn(query, k=k):
+            did = int(re.search(r'[/\\](\d+)\.txt', doc).group(1))
+            ranking.append(qrels[qid][did])
+        metrics[method]['rbp'].append(rbp(ranking))
+        metrics[method]['dcg'].append(dcg(ranking))
+        metrics[method]['ndcg'].append(ndcg(ranking))
+        metrics[method]['ap'].append(ap(ranking))
 
   print("Hasil evaluasi terhadap 30 queries")
-  print("TF-IDF RBP score =", sum(rbp_scores_tfidf) / len(rbp_scores_tfidf))
-  print("BM25   RBP score =", sum(rbp_scores_bm25) / len(rbp_scores_bm25))
+  for method in ['tfidf', 'bm25']:
+    label = 'TF-IDF' if method == 'tfidf' else 'BM25'
+    m = metrics[method]
+    print(f"{label:6s} RBP  score = {sum(m['rbp'])  / len(m['rbp']):.4f}")
+    print(f"{label:6s} DCG  score = {sum(m['dcg'])  / len(m['dcg']):.4f}")
+    print(f"{label:6s} NDCG score = {sum(m['ndcg']) / len(m['ndcg']):.4f}")
+    print(f"{label:6s} AP   score = {sum(m['ap'])   / len(m['ap']):.4f}")
 
 if __name__ == '__main__':
   qrels = load_qrels()
